@@ -22,6 +22,9 @@ struct Peer {
 	uint32_t id;
     std::vector<std::string> fileList;
 	struct sockaddr_in address;
+    uint32_t readPos;
+    uint32_t writePos;
+    char buf[BUF_SIZE];
 };
 
 int bind_and_listen( const char *service );

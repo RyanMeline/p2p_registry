@@ -12,7 +12,6 @@
 
 #define BUF_SIZE 1200
 
-//  Used/modified From previous program
 int lookup_and_connect( const char *host, const char *service );
 int sendall(int s, char *buf, int *len);
 int recvall(int s, char *buf, int *len);
