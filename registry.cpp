@@ -13,9 +13,11 @@
 #include <unordered_map>
 #include <netinet/in.h> //for sockaddr_in
 
-#define MAX_LINE 256
+#define MAX_LINE 257
 #define MAX_PENDING 5
 #define BUF_SIZE 1005
+
+#define AVAILABLE (peer.writePos - peer.readPos)
 
 struct Peer {
 	size_t socketDescriptor;
@@ -56,7 +58,6 @@ int main(int argc, char ** argv){
 	FD_SET(listen_socket, &all_sockets);
 
 	int max_socket = listen_socket;
-	char buf[BUF_SIZE];
 	while(1) {
 		call_set = all_sockets;
 		int num_s = select(max_socket+1, &call_set, NULL, NULL, NULL);
@@ -105,139 +106,77 @@ int main(int argc, char ** argv){
                     max_socket = find_max_fd(&all_sockets);
                     std::cout << "Socket " << s << " closed" << std::endl;
                 };
+                
+                Peer &peer = peerList[s];
 
-                int length = recv(s, buf, sizeof(buf), 0);
+                int length = recv(s, peer.buf + peer.writePost, BUF_SIZE - peer.writePos, 0);
 				if(length <= 0) {
 					if (length == 0) {
 						closeSocket();
 					}
                     else if (length < 0) continue;
 				} 
+                peer.writePos += length;
+
                 else {
-					if(buf[0] == 0) { //Join
+                    if(AVAILABLE >= 1) {
+                        uint8_t type = peer.buf[peer.readPos];
+					    if(type == 0) { //Join
 						//Account for partial sends
-                        while(length < 5) {
-                            int newLength = recv(s, buf+length, sizeof(buf)-length, 0);
-                            //if peer closed
-                            if(newLength == 0) {
-                                closeSocket();
-                                break;
-                            }
-                            else if(newLength < 0) {
-                                std::cerr << "recv error in JOIN for socket " << s << std::endl;
-                                closeSocket();
-                                break;
-                            }
-                            length += newLength;
+                            if(AVAILABLE < 5) continue; //not enough data recv
+
+                            join(peer.buf + peer.readPos, peerList, s);
+                            peer.readPos += 5;
                         }
-					 	join(buf, peerList, s);
-					}
-					else if(buf[0] == 1) { //Publish
-                        //Account for partial sends
-                        while(length < 5) { //need at least 5 to get the count of file names
-                            int newLength = recv(s, buf+length, sizeof(buf)-length, 0);
-                            //if peer closed mid send
-                            if(newLength == 0) {
-                                closeSocket();
-                                break;
-                            }
-                            if(newLength < 0){
-                                std::cerr << "recv error in PUBLISH for socket " << s << std::endl;
-                                closeSocket();
-                                break;
-                            }
-                            length += newLength;
-                        }
+                    }
+					if (type == 1) {
+                        if (AVAILABLE < 5) continue;
 
                         uint32_t fileCount;
-                        uint32_t tempCount;
-                        int countLoc = 1;
-                        int countSize = 4;
-                        memcpy(&fileCount, buf + countLoc, countSize);
+                        memcpy(&fileCount, peer.buf + peer.readPos + 1, 4);
                         fileCount = ntohl(fileCount);
-                        tempCount = fileCount;
-                        int start = 5; //start searching after count
 
-                        // Scan through the buffer/what has been recv from peer so far, count number of \0,
-                        // compare to expected number of file names
-                        while(1) {
-                            if(length >= BUF_SIZE) {
-                                std::cerr << "Buffer overflow in PUBLISH recv" << std::endl;
-                                closeSocket();
-                                break;
-                            }
+                        uint32_t pos = peer.readPos + 5;
+                        uint32_t found = 0;
 
-                            //scan and check buffer
-                            for(int i = start; i < length; i++) if(buf[i] == '\0') tempCount --;
-
-                            //new starting point is where it left off, to not recheck data
-                            start = length;
-
-                            //expected number of file names has been reached
-                            if(tempCount <= 0) break;
-
-                            //if expected num hasnt been reached yet, keep accepting info
-                            int temp = recv(s, buf+length, sizeof(buf)-length, 0);
-                            if(length == 0) {
-                                closeSocket();
-                                break;
-                            }
-                            else if(length < 0) {
-                                std::cerr << "recv error in PUBLISH for socket " << s << std::endl;
-                                closeSocket();
-                                break;
-                            }
-
-                            //new end point for searching
-                            length += temp;
+                        while (pos < peer.writePos && found < fileCount) {
+                            if (peer.buf[pos] == '\0')
+                                found++;
+                            pos++;
                         }
-						publish(buf, peerList, fileList, fileCount, s);
-					}
-					else if(buf[0] == 2) { //Search
-                        //Account for partial sends
-                        //almost identical to publish, but only looking for 1 null terminator
-                        int start = 1; //File name starts at buf[1]
-                        int end = length;
+
+                        if (found < fileCount) {
+                            // need more data
+                            continue;
+                        }
+
+                        publish(peer.buf + peer.readPos, peerList, fileList, fileCount, s);
+                        peer.readPos = pos;
+                    }
+					if (type == 2) {
+                        uint32_t pos = peer.readPos + 1;
                         bool found = false;
-                        while(1) {
-                            if(length >= BUF_SIZE) {
-                                std::cerr << "Buffer overflow in SEARCH recv" << std::endl;
-                                closeSocket();
-                                break;
-                            }
 
-                            for(int i = start; i < end; i++) {
-                                if(buf[i] == '\0') {
-                                    length = i + 1;
-                                    found = true;
-                                    break;
-                                }
-                            }
-                            if(found) break;
-                            int temp = recv(s, buf + length, sizeof(buf)-length-1, 0);
-                            if(temp == 0) {
-                                closeSocket();
+                        while (pos < peer.writePos) {
+                            if (peer.buf[pos] == '\0') {
+                                found = true;
                                 break;
                             }
-                            else if (temp < 0) {
-                                std::cerr << "recv error in SEARCH for socket " << s << std::endl;
-                                closeSocket();
-                                
-                                break;
-                            }
-                            start = length;
-                            length += temp;
-                            end = length;
+                            pos++;
                         }
+
+                        if (!found) continue;
 
                         bool cleanup = false;
-						search(buf, peerList, fileList, length, s, cleanup);
+                        search(peer.buf + peer.readPos, peerList, fileList,
+                            pos - peer.readPos + 1, s, cleanup);
 
-                        //For if the send messes up, no access to some of the variables
-                        //inside the function, so its done out here
-                        if(cleanup) closeSocket(); 
+                        peer.readPos = pos + 1;
+                        if (cleanup) closeSocket();
                     }
+
 				}
+                if (peer.readPos == peer.writePos) peer.readPos = peer.writePos = 0;  //compact readPos
 				 std::cout << std::endl;
 			}
 		}
